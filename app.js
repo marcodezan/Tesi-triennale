@@ -141,7 +141,7 @@
   // Networks with the LSTM state carried on in the test ("_stato_aggiornato" scripts, TL = 1 step).
   // D.stato[family].nets[i].methods['1'|'2'].seasons[key]: errors of the new forecast (m), of the original network (o)
   // and of the persistence (p) on the same rows, error per epoch (ep, best epoch) and the forecast series.
-  // Hidden for now (user request, 2026-11-13: methods 1 and 2 to be reviewed before showing them again).
+  // Hidden for now: methods 1 and 2 to be reviewed before showing them again.
   // true = the "Stato aggiornato" pages and the M1/M2 explorer groups come back; the data are still in data.js.
   const SHOW_STATO = false;
   const ST = SHOW_STATO ? (D.stato || {}) : {};

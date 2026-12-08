@@ -3,7 +3,7 @@
    "Modifica i testi" in fondo alla pagina (le modifiche fatte lì finiscono in testi.js e hanno la precedenza).
    Le parole tra parentesi graffe, per esempio {gd_mae}, sono numeri calcolati dai dati e non vanno cancellate.
    **parola** = grassetto. Una riga vuota dentro una stringa (\n\n) separa due paragrafi.
-   Registro (scelta dell'autore, 17/11/2026): formale, forma impersonale, inglese britannico, niente due punti né punto e virgola. */
+   Registro: formale, forma impersonale, inglese britannico, niente due punti né punto e virgola. */
 window.OV_TEXTS = {
   // collegamento facoltativo al profilo LinkedIn (incolla l'indirizzo tra le virgolette)
   linkedin: "https://www.linkedin.com/in/marcodezan/",
