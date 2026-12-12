@@ -1,0 +1,13 @@
+{
+  "name": "dashboard-plotly-bundle",
+  "private": true,
+  "description": "Plotly con i soli tipi di grafico usati dalla dashboard (scatter, scattergl, bar, heatmap)",
+  "scripts": {
+    "build": "esbuild entry.js --bundle --minify --format=iife --global-name=Plotly --define:global=window --target=es2018 --loader:.css=empty --legal-comments=none --banner:js=\"/** plotly.js v4.1.1 (core + bar, heatmap, scattergl) | Copyright 2012-2026, Plotly, Inc. | MIT license */\" --outfile=../../vendor/plotly.min.js"
+  },
+  "devDependencies": {
+    "buffer": "6.0.3",
+    "esbuild": "0.28.2",
+    "plotly.js": "4.1.1"
+  }
+}

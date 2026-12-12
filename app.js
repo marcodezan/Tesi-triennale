@@ -1,8 +1,9 @@
 /* Local results dashboard for the PV forecasting thesis.
-   Data: window.DASH, written by Elaborato/scripts/build_dashboard.py (data.js).
-   Charts: Plotly (vendor/plotly.min.js, offline). */
+   Data: window.DASH, written by Elaborato/scripts/build_dashboard.py (data.js) and divided by tools/split_data.py
+   (the test series in data/*.js, loaded when a page needs them).
+   Charts: Plotly (vendor/plotly.min.js, offline; only the chart types used here, see tools/plotly). */
 'use strict';
-(function () {
+(function dashboard() {
   const D = window.DASH;
   const view = document.getElementById('view');
   const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
@@ -64,10 +65,87 @@
   }
   function emptyBox(...lines) { return h('div', { class: 'empty' }, lines.map(l => h('div', null, l))); }
 
-  if (!D || typeof Plotly === 'undefined') {
-    view.append(emptyBox(!D ? LX('Dati non trovati (data.js).') : LX('Libreria grafici non trovata (vendor/plotly.min.js).'),
+  if (!D) {
+    view.append(emptyBox(LX('Dati non trovati (data.js).'),
       'Fai doppio clic su aggiorna_dashboard.bat in questa cartella, poi ricarica la pagina.'));
     return;
+  }
+  // Plotly loads in parallel with the page (async script): the texts appear without waiting for it, and each chart
+  // is drawn once Plotly is there
+  const plotlyReady = new Promise((resolve, reject) => {
+    if (typeof Plotly !== 'undefined') { resolve(); return; }
+    const s = document.getElementById('plotly-js');
+    if (!s) { reject(); return; }
+    s.addEventListener('load', () => (typeof Plotly !== 'undefined' ? resolve() : reject()));
+    s.addEventListener('error', reject);
+  });
+  plotlyReady.catch(() => view.prepend(emptyBox(LX('Libreria grafici non trovata (vendor/plotly.min.js).'),
+    'Fai doppio clic su aggiorna_dashboard.bat in questa cartella, poi ricarica la pagina.')));
+
+  // ------------------------------------------------------------------ data loaded on demand
+  // tools/split_data.py moves the heavy parts of data.js (test series, Generation_data sheet power, series of the
+  // networks with the state carried on) to data/*.js and leaves a reference in their place: "@<file id>#<key>".
+  // D.chunks maps each file id to its path. A page that reads a series not loaded yet stops with NeedData; render()
+  // then loads the files it asked for and draws the page again. Plain script files (not fetch) so that the page
+  // keeps working when it is opened from the disk (file://). A data.js that was not divided works as before.
+  const CHUNKS = window.DASH_CHUNKS = window.DASH_CHUNKS || {};
+  const chunkWait = {};
+  class NeedData extends Error {
+    constructor(ids) { super('data not loaded yet: ' + ids.join(', ')); this.ids = ids; }
+  }
+  function isRef(v) { return typeof v === 'string' && v[0] === '@'; }
+  function refChunk(ref) { return ref.slice(1).split('#')[0]; }
+  function loadChunk(id) {
+    if (CHUNKS[id]) return Promise.resolve();
+    const file = D.chunks && D.chunks[id];
+    if (!file) return Promise.reject(new Error(id));
+    return chunkWait[id] || (chunkWait[id] = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = file + '?v=' + encodeURIComponent(D.build.time);
+      s.onload = () => { delete chunkWait[id]; s.remove(); CHUNKS[id] ? resolve() : reject(new Error(file)); };
+      s.onerror = () => { delete chunkWait[id]; s.remove(); reject(new Error(file)); };
+      document.head.append(s);
+    }));
+  }
+  function loadChunks(ids) { return Promise.all([...new Set(ids)].map(loadChunk)); }
+  // value of a reference (throws NeedData when its file is not loaded yet); any other value is returned as it is
+  function deref(v, also) {
+    if (!isRef(v)) return v;
+    const id = refChunk(v), missing = [id].concat(also || []).filter(x => !CHUNKS[x]);
+    if (missing.length) throw new NeedData(missing);
+    const key = v.slice(2 + id.length);
+    return key ? CHUNKS[id][key] : CHUNKS[id];
+  }
+  // asks at once for every file a page is about to read (one wait instead of one per file)
+  function want(refs) {
+    const missing = [...new Set(refs.filter(isRef).map(refChunk))].filter(id => !CHUNKS[id]);
+    if (missing.length) throw new NeedData(missing);
+  }
+  // runs build(); if it needs data not loaded yet, shows a short message in `box`, loads the data and runs it again
+  function withData(build, box, onError) {
+    try { return build(); } catch (e) {
+      if (!(e instanceof NeedData)) throw e;
+      if (box) { box.textContent = ''; box.append(loadingBox()); }
+      loadChunks(e.ids).then(() => withData(build, box, onError), err => (onError || dataError)(err, box));
+      return null;
+    }
+  }
+  function loadingBox() { return h('div', { class: 'empty', role: 'status' }, LANG === 'en' ? 'Loading data…' : 'Caricamento dei dati…'); }
+  function dataError(err, box) {
+    if (!box) return;
+    box.textContent = '';
+    box.append(emptyBox((LANG === 'en' ? 'Could not load ' : 'Impossibile caricare ') + err.message));
+  }
+  // Networks with the state carried on in the test: hidden for now (see below). When they are shown, the original
+  // Abruzzo series and the state series are needed while the page starts: they are loaded first.
+  const SHOW_STATO = false;
+  if (SHOW_STATO && D.chunks) {
+    const ids = Object.keys(D.chunks).filter(id => /^(abr|st-abr)\//.test(id));
+    if (ids.some(id => !CHUNKS[id])) {
+      view.append(loadingBox());
+      loadChunks(ids).then(() => { view.textContent = ''; dashboard(); }, err => dataError(err, view));
+      return;
+    }
   }
 
   // ------------------------------------------------------------------ state & storage
@@ -117,33 +195,50 @@
   function gdAll() {
     return ['exo', 'endo', 'exoJ', 'endoJ'].flatMap(fk => GD[fk].configs.map(cf => Object.assign({}, cf, { id: fk + ':' + cf.id, label: GD_TAG[fk] + ' ' + cf.id })));
   }
-  // Generation_data test series are stored compactly (first sheet row + predictions): rebuild them on first use
+  // Generation_data test series are stored compactly (first sheet row + predictions): rebuild them on first use.
+  // Series kept in data/*.js are read (and their file asked for) at the same moment.
   const GDP = D.gd_power || {};
-  function lazySeries(F) {
+  function lazySeries(F, gd) {
     for (const cf of F.configs) for (const [sheet, e] of Object.entries(cf.seasons)) {
-      e._sheet = e.sheet || sheet;
-      const c0 = e.series;
-      if (!c0 || !('i0' in c0)) continue;
+      if (gd) e._sheet = e.sheet || sheet;
+      const ref = e.series;
+      if (!ref || !(isRef(ref) || (gd && 'i0' in ref))) continue;
+      const powRef = gd ? GDP[e.sheet || sheet] : null;
       let cache = null;
       Object.defineProperty(e, 'series', { configurable: true, enumerable: true, get() {
         if (!cache) {
-          const p = GDP[e.sheet || sheet], n = c0.pred.length, tl = cf.tl;
+          const c0 = deref(ref, isRef(powRef) ? [refChunk(powRef)] : null);
+          if (!gd || !('i0' in c0)) return (cache = c0);
+          const p = deref(powRef), n = c0.pred.length, tl = cf.tl;
           const idx = new Array(n), real = new Array(n), pers = new Array(n), shift1 = new Array(n);
           for (let j = 0; j < n; j++) { const i = c0.i0 + j; idx[j] = i; real[j] = p[i - 1]; pers[j] = p[i - 1 - tl]; shift1[j] = p[i - 2]; }
           cache = { idx, real, pred: c0.pred, pers, shift1 };
         }
         return cache;
       } });
+      seriesRef.set(e, ref);
     }
   }
-  for (const F of [EXO, ENDO, EXOJ, ENDOJ]) lazySeries(F);
+  // reference of each season entry, for want(): the files of a whole group of series can be asked for at once
+  const seriesRef = new WeakMap();
+  function wantSeries(entries) {
+    const refs = [];
+    for (const e of entries) {
+      const r = e && seriesRef.get(e); if (!isRef(r)) continue;
+      refs.push(r);
+      const p = e._sheet && GDP[e._sheet]; if (isRef(p)) refs.push(p);
+    }
+    want(refs);
+  }
+  for (const F of [EXO, ENDO, EXOJ, ENDOJ]) lazySeries(F, true);
+  lazySeries(ABR, false);
 
   // Networks with the LSTM state carried on in the test ("_stato_aggiornato" scripts, TL = 1 step).
   // D.stato[family].nets[i].methods['1'|'2'].seasons[key]: errors of the new forecast (m), of the original network (o)
   // and of the persistence (p) on the same rows, error per epoch (ep, best epoch) and the forecast series.
   // Hidden for now: methods 1 and 2 to be reviewed before showing them again.
-  // true = the "Stato aggiornato" pages and the M1/M2 explorer groups come back; the data are still in data.js.
-  const SHOW_STATO = false;
+  // SHOW_STATO (defined above, with the data loading) = true: the "Stato aggiornato" pages and the M1/M2 explorer
+  // groups come back; the data are still in data.js (series in data/st-*.js).
   const ST = SHOW_STATO ? (D.stato || {}) : {};
   function stFam(fk) { return ST[fk] || { nets: [], scripts: [] }; }
   // for the explorer: one pseudo-configuration per network and method, with the same series as the original ones
@@ -156,14 +251,14 @@
       configs.push({ id: `${n.id} · M${k}`, th: n.th, tl: n.tl, cells: n.cells, preferred: false, seasons });
     }
     ST_GD[fk + 'S'] = { configs };
-    lazySeries(ST_GD[fk + 'S']);
+    lazySeries(ST_GD[fk + 'S'], true);
   }
   const ST_ABR = [];
   for (const n of stFam('abr').nets) for (const k of Object.keys(n.methods).sort()) {
     const orig = ABR.configs.find(x => x.id === n.id), seasons = {};
     for (const [key, e] of Object.entries(n.methods[k].seasons)) {
-      const o = orig && orig.seasons[key] && orig.seasons[key].series;
-      if (o && o.real.length === e.series.pred.length) seasons[key] = { series: Object.assign({}, o, { pred: e.series.pred }) };
+      const o = orig && orig.seasons[key] && orig.seasons[key].series, es = deref(e.series);
+      if (o && o.real.length === es.pred.length) seasons[key] = { series: Object.assign({}, o, { pred: es.pred }) };
     }
     ST_ABR.push({ id: `${n.id} · M${k}`, label: LXt`${n.id} · stato agg. M${k}`, th: n.th, tl: n.tl, cells: n.cells, preferred: false, seasons });
   }
@@ -330,7 +425,9 @@
   function foldCard(title, desc, body) {
     const inner = h('div', { class: 'fold-body' }, typeof body === 'function' ? null : body);
     const d = h('details', { class: 'card fold' }, h('summary', null, h('span', { class: 'fold-title' }, title), desc ? h('span', { class: 'desc' }, desc) : null), inner);
-    if (typeof body === 'function') d.addEventListener('toggle', () => { if (d.open && !inner.childNodes.length) inner.append(body()); });
+    if (typeof body === 'function') d.addEventListener('toggle', () => {
+      if (d.open && !inner.childNodes.length) withData(() => { const b = body(); inner.textContent = ''; inner.append(b); }, inner);
+    });
     return d;
   }
   // button that looks like a link (used inside tables to open a configuration)
@@ -405,18 +502,56 @@
       hovermode: 'closest', barcornerradius: 4, bargap: 0.35, bargroupgap: 0.12,
     }, over || {});
   }
+  // A chart is drawn only when it comes close to the visible part of the page (or when its closed section is opened):
+  // a page with many charts appears at once and the charts further down cost nothing until they are needed.
+  // Until then the figure waits in `waiting`; div.on() calls made meanwhile are kept and attached after drawing.
+  const waiting = new WeakMap();
+  const nearView = new IntersectionObserver(entries => {
+    for (const en of entries) if (en.isIntersecting) { nearView.unobserve(en.target); draw(en.target); }
+  }, { rootMargin: '600px 0px' });
+  function draw(div) {
+    const f = waiting.get(div);
+    if (!f) return;
+    if (typeof Plotly === 'undefined') { plotlyReady.then(() => draw(div), () => {}); return; }
+    waiting.delete(div);
+    if (!div.isConnected) return;
+    delete div.on;                                   // Plotly attaches its own .on to the div
+    Plotly.newPlot(div, f.traces, f.layout, f.config);
+    for (const [ev, fn] of f.handlers) div.on(ev, fn);
+  }
   function plot(div, traces, layout, name) {
-    Plotly.newPlot(div, traces, L(layout), {
+    const f = { traces, layout: L(layout), handlers: [], config: {
       displaylogo: false, responsive: true, displayModeBar: 'hover',
       // fully local: no "share to cloud" button and no upload destination
       plotlyServerURL: '', showSendToCloud: false, showEditInChartStudio: false,
       modeBarButtonsToRemove: ['sendChartToCloud', 'sendDataToCloud', 'lasso2d', 'select2d', 'autoScale2d', 'toggleSpikelines',
         'hoverClosestCartesian', 'hoverCompareCartesian'],
       toImageButtonOptions: { format: 'png', scale: 2, filename: name || 'grafico' },
-    });
-    plotted.push(div);
+    } };
+    if (div.classList.contains('js-plotly-plot')) { Plotly.newPlot(div, f.traces, f.layout, f.config); return; }   // redrawn in place
+    waiting.set(div, f);
+    div.on = (ev, fn) => { f.handlers.push([ev, fn]); return div; };
+    nearView.observe(div);
+    if (!plotted.includes(div)) plotted.push(div);
   }
-  function purgeAll() { while (plotted.length) { const d = plotted.pop(); try { Plotly.purge(d); } catch (e) { /* ignore */ } } }
+  // Plotly.relayout that also works on a chart not drawn yet (the change goes into the figure that is waiting)
+  function relayout(div, update) {
+    const f = waiting.get(div);
+    if (!f) { Plotly.relayout(div, update); return; }
+    for (const [path, v] of Object.entries(update)) {
+      const keys = path.split('.'), last = keys.pop();
+      let o = f.layout; for (const k of keys) o = o[k] || (o[k] = {});
+      o[last] = v;
+    }
+  }
+  function purgeAll() {
+    while (plotted.length) {
+      const d = plotted.pop();
+      nearView.unobserve(d);
+      if (waiting.delete(d)) continue;               // never drawn
+      try { Plotly.purge(d); } catch (e) { /* ignore */ }
+    }
+  }
   function lineT(x, y, name, color, extra) {
     return Object.assign({ type: 'scatter', mode: 'lines', x, y, name, line: { color, width: 2 } }, extra || {});
   }
@@ -848,13 +983,16 @@
       if (r.q.get(LX('rete'))) S['arch_' + part] = r.q.get(LX('rete'));
     }
   }
-  function syncTopbar() { document.documentElement.style.setProperty('--topbar-h', document.querySelector('.topbar').offsetHeight + 'px'); }
+  // height of the sticky header, for the sticky filters and the scroll offsets: updated by the browser whenever the
+  // header changes size (sub-tabs shown or hidden, narrower window, font loaded), without reading layout in render()
+  new ResizeObserver(([e]) => document.documentElement.style.setProperty('--topbar-h',
+    Math.round(e.borderBoxSize && e.borderBoxSize[0] ? e.borderBoxSize[0].blockSize : e.target.offsetHeight) + 'px')).observe(document.querySelector('.topbar'));
   function revealActive(bar, el) {     // keep the selected tab visible when the bar scrolls sideways (phones)
     if (!el) return;
     if (bar.scrollWidth > bar.clientWidth) bar.scrollLeft = el.offsetLeft - (bar.clientWidth - el.offsetWidth) / 2;
   }
 
-  let lastTab = null;
+  let lastTab = null, renderToken = 0;
   function render(keepScroll) {
     const r = route();
     if (!keepScroll) {
@@ -871,8 +1009,22 @@
       'aria-current': s === r.sub ? 'page' : 'false', onclick: () => go(r.tab.id + '/' + s.id) }, subLabel(r.tab, s)));
     purgeAll();
     view.textContent = '';
-    syncTopbar();
-    (r.sub || r.tab).render();
+    const token = ++renderToken;
+    try { (r.sub || r.tab).render(); } catch (e) {
+      // the page needs series that are not loaded yet: load them, then draw the page again (same scroll position)
+      if (!(e instanceof NeedData)) throw e;
+      purgeAll();
+      view.textContent = '';
+      view.append(loadingBox());
+      view.setAttribute('aria-busy', 'true');
+      loadChunks(e.ids).then(() => { if (token === renderToken) render(true); },
+        err => { if (token === renderToken) { view.removeAttribute('aria-busy'); dataError(err, view); } });
+      lastTab = r.path;
+      window.scrollTo(0, y);
+      if (!keepScroll) { revealActive(tabsEl, tabsEl.querySelector('[aria-current="page"]')); revealActive(subEl, subEl.querySelector('[aria-current="page"]')); }
+      return;
+    }
+    view.removeAttribute('aria-busy');
     applyTexts(view);   // the key is the text shown, so the English and the Italian page each have their own edits
     // side-by-side cards share one height, and some descriptions are added after their chart is drawn:
     // fit those charts to their final box once the page is complete
@@ -882,7 +1034,6 @@
     if (!keepScroll) { revealActive(tabsEl, tabsEl.querySelector('[aria-current="page"]')); revealActive(subEl, subEl.querySelector('[aria-current="page"]')); }
   }
   window.addEventListener('hashchange', () => render(false));
-  window.addEventListener('resize', syncTopbar);
 
   // ------------------------------------------------------------------ lightbox
   const lb = document.getElementById('lightbox');
@@ -891,12 +1042,11 @@
     document.getElementById('lb-path').textContent = item.src;
     const img = document.getElementById('lb-img'); img.src = item.path; img.alt = item.title;
     document.getElementById('lb-open').href = item.path;
-    lb.hidden = false; document.getElementById('lb-close').focus();
+    lb.showModal();      // native modal: focus on "Chiudi", Esc closes it, focus goes back to the thumbnail
   }
-  function closeImage() { lb.hidden = true; document.getElementById('lb-img').removeAttribute('src'); }
-  document.getElementById('lb-close').addEventListener('click', closeImage);
-  lb.addEventListener('click', e => { if (e.target === lb) closeImage(); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !lb.hidden) closeImage(); });
+  lb.addEventListener('close', () => document.getElementById('lb-img').removeAttribute('src'));
+  document.getElementById('lb-close').addEventListener('click', () => lb.close());
+  lb.addEventListener('click', e => { if (e.target === lb) lb.close(); });   // click on the dark area around the image
   function thumbBtn(png, title, sub) {
     return h('button', { type: 'button', class: 'thumb', onclick: () => openImage({ path: png.path, src: png.src, title }) },
       h('img', { src: png.thumb, alt: title, loading: 'lazy' }), h('span', { class: 't1' }, title), sub ? h('span', { class: 't2' }, sub) : null);
@@ -1028,7 +1178,7 @@
   function openTokenDialog() {
     const input = h('input', { type: 'password', class: 'in token-in', autocomplete: 'off', spellcheck: 'false', placeholder: 'github_pat_…', 'aria-label': 'Token di GitHub' });
     const msg = h('p', { class: 'note', 'aria-live': 'polite' });
-    const close = () => dlg.remove();
+    const close = () => dlg.close();
     const go = async () => {
       const t = input.value.trim();
       if (!t) { msg.textContent = 'Incolla il token.'; return; }
@@ -1040,15 +1190,17 @@
         toggleEditing();
       } catch (e) { msg.textContent = 'Non funziona: ' + e.message + '.'; }
     };
-    input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); if (e.key === 'Escape') close(); });
-    const dlg = h('div', { class: 'lightbox', onclick: e => { if (e.target === dlg) close(); } },
-      h('div', { class: 'lightbox-inner token-box', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Accesso per modificare i testi' },
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+    // native modal dialog: Esc closes it, the rest of the page cannot be reached while it is open
+    const dlg = h('dialog', { class: 'lightbox', 'aria-label': 'Accesso per modificare i testi', onclick: e => { if (e.target === dlg) close(); },
+      onclose: () => dlg.remove() },
+      h('div', { class: 'lightbox-inner token-box' },
         h('p', { class: 'lightbox-title' }, 'Modifica i testi'),
         h('p', { class: 'note', style: 'margin:0' }, `Incolla il token di GitHub creato per il repository ${GH.owner}/${GH.repo}. Resta solo in questo browser: la prossima volta non servirà reinserirlo.`),
         input, msg,
         h('div', { class: 'lightbox-actions' }, h('button', { type: 'button', class: 'primary-btn no-arrow', onclick: go }, 'Entra'),
           h('button', { type: 'button', class: 'ghost-btn', onclick: close }, 'Annulla'))));
-    document.body.append(dlg); input.focus();
+    document.body.append(dlg); dlg.showModal(); input.focus();
   }
   function textsFile(obj) {
     const out = {}; for (const k of Object.keys(obj).sort((a, b) => a.localeCompare(b, 'it'))) out[k] = obj[k];
@@ -1901,6 +2053,7 @@
     }));
     view.append(foldCard(LX('Ritardo in tutte le stagioni'), LX('Per ogni configurazione e stagione, lo spostamento k con l\'errore minimo (su tutto il test salvato): k = 0 vuol dire previsione in fase, k = TL che la rete si comporta come la persistenza.'), () => {
       const lagRows = [];
+      wantSeries(F.configs.flatMap(x2 => seasons.map(ss => x2.seasons[ss.key])));
       for (const x2 of F.configs) for (const ss of seasons) {
         const e0 = x2.seasons[ss.key]; if (!e0) continue;
         const { ks, m: mm } = lagCurve(e0.series.real, e0.series.pred, -6, x2.tl + 8);
@@ -2370,6 +2523,7 @@
     const seasons = isAbr ? ABR_SEASONS : EXO_SEASONS;
     const seasonKey = isAbr ? S.expSeasonAbr : S.expSeasonExo;
     const selKey = isAbr ? 'expCfgsAbr' : 'expCfgsExo', slotKey = isAbr ? 'expSlotsAbr' : 'expSlotsExo';
+    wantSeries(cfgList.map(cf => cf.seasons[seasonKey]));
     const hasSeries = cf => !!(cf && cf.seasons[seasonKey] && cf.seasons[seasonKey].series);
     const slotCols = [c.s1, c.s2, c.s3, c.s4];
     const sel = S[selKey].filter(id => hasSeries(cfgList.find(x => x.id === id)));
@@ -2473,7 +2627,7 @@
       if (b <= a) b = Math.min(xmax, a + step);
       expRange = [a, b];
       fromIn.value = fmtIn(a); toIn.value = fmtIn(b);
-      if (!fromPlot) Plotly.relayout(chart, { 'xaxis.range': [toAxis(a), toAxis(b)] });
+      if (!fromPlot) relayout(chart, { 'xaxis.range': [toAxis(a), toAxis(b)] });
       renderStats();
     }
     const winRow = h('div', { class: 'filters' },
